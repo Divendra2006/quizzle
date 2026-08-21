@@ -1,0 +1,21 @@
+.env
+.env.local
+
+# Python
+server/.venv/
+server/__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Node
+client/node_modules/
+client/dist/
+
+# Supabase
+supabase/.branches/
+supabase/.temp/
+
+# Editors / OS
+.DS_Store
