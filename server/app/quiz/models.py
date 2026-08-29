@@ -35,9 +35,17 @@ class SubmitAnswerRequest(BaseModel):
     selected_index: int = Field(ge=0, le=3)
 
 
+class SocketSubmitAnswerRequest(SubmitAnswerRequest):
+    """Same shape as SubmitAnswerRequest, plus the match id (implicit in the REST
+    URL path, but the socket event contract carries it in the payload)."""
+
+    match_id: UUID
+
+
 class AnswerResult(BaseModel):
     question_id: UUID
     is_correct: bool
+    match_complete: bool = False
 
 
 class CompleteMatchResult(BaseModel):
@@ -56,3 +64,18 @@ class MatchSummary(BaseModel):
     status: str
     created_at: datetime
     completed_at: datetime | None
+
+
+class PlayerProgress(BaseModel):
+    user_id: str
+    answered: int
+    correct: int
+    total: int
+
+
+class MatchState(BaseModel):
+    """Full recovery payload for a (re)connecting client."""
+
+    match: MatchOut
+    answered_question_ids: list[UUID]
+    progress: list[PlayerProgress]

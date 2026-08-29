@@ -10,12 +10,16 @@ from app.quiz.models import (
     CompleteMatchResult,
     CreateMatchRequest,
     MatchOut,
+    MatchState,
     MatchSummary,
+    PlayerProgress,
     QuestionOut,
 )
 
 
-async def _load_questions(pool: asyncpg.Pool, question_ids: list[UUID]) -> list[QuestionOut]:
+async def _load_questions(
+    pool: asyncpg.Pool, question_ids: list[UUID] | list[str]
+) -> list[QuestionOut]:
     rows = await pool.fetch(
         "select id, prompt, choices from questions where id = any($1::uuid[])",
         question_ids,
@@ -115,39 +119,54 @@ async def submit_answer(
     question_id: UUID,
     selected_index: int,
 ) -> AnswerResult:
-    match = await pool.fetchrow(
-        "select player_a, player_b, status, question_ids from matches where id = $1",
-        match_id,
-    )
-    if match is None or user_id not in (match["player_a"], match["player_b"]):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "match not found")
-    if match["status"] != "active":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "match is not active")
-    if question_id not in match["question_ids"]:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "question is not part of this match")
-
-    question = await pool.fetchrow("select correct_index from questions where id = $1", question_id)
-    if question is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "question not found")
-
-    is_correct = selected_index == question["correct_index"]
-
-    try:
-        await pool.execute(
-            """
-            insert into match_answers (match_id, user_id, question_id, selected_index, is_correct)
-            values ($1, $2, $3, $4, $5)
-            """,
+    # The whole thing runs under the match row's lock so that, when both players
+    # submit their final answer at nearly the same instant, only ONE of the two
+    # transactions observes the total-answers count hit 2*N — that's the caller's
+    # signal to run completion exactly once. See app/realtime/handlers.py.
+    async with pool.acquire() as conn, conn.transaction():
+        match = await conn.fetchrow(
+            "select player_a, player_b, status, question_ids from matches where id = $1 for update",
             match_id,
-            user_id,
-            question_id,
-            selected_index,
-            is_correct,
         )
-    except asyncpg.UniqueViolationError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, "question already answered") from exc
+        if match is None or user_id not in (match["player_a"], match["player_b"]):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "match not found")
+        if match["status"] != "active":
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "match is not active")
+        if str(question_id) not in match["question_ids"]:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "question is not part of this match")
 
-    return AnswerResult(question_id=question_id, is_correct=is_correct)
+        question = await conn.fetchrow(
+            "select correct_index from questions where id = $1", question_id
+        )
+        if question is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "question not found")
+
+        is_correct = selected_index == question["correct_index"]
+
+        try:
+            await conn.execute(
+                """
+                insert into match_answers
+                    (match_id, user_id, question_id, selected_index, is_correct)
+                values ($1, $2, $3, $4, $5)
+                """,
+                match_id,
+                user_id,
+                question_id,
+                selected_index,
+                is_correct,
+            )
+        except asyncpg.UniqueViolationError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, "question already answered") from exc
+
+        total_answers = await conn.fetchval(
+            "select count(*) from match_answers where match_id = $1", match_id
+        )
+        match_complete = total_answers == 2 * len(match["question_ids"])
+
+    return AnswerResult(
+        question_id=question_id, is_correct=is_correct, match_complete=match_complete
+    )
 
 
 async def complete_match(pool: asyncpg.Pool, match_id: UUID, user_id: str) -> CompleteMatchResult:
@@ -169,7 +188,7 @@ async def complete_match(pool: asyncpg.Pool, match_id: UUID, user_id: str) -> Co
         if match["status"] != "active" or match["player_b"] is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "match needs two active players")
 
-        question_ids: list[UUID] = match["question_ids"]
+        question_ids: list[str] = match["question_ids"]
         answer_rows = await conn.fetch(
             "select user_id, is_correct from match_answers where match_id = $1",
             match_id,
@@ -240,6 +259,37 @@ async def complete_match(pool: asyncpg.Pool, match_id: UUID, user_id: str) -> Co
             rating_b_before=profile_b["rating"],
             rating_b_after=new_b,
         )
+
+
+async def get_match_state(pool: asyncpg.Pool, match_id: UUID, user_id: str) -> MatchState:
+    """Recovery payload for a (re)connecting socket client: the match, which of the
+    caller's own questions are already answered, and both players' progress counts.
+    Never includes the opponent's selected answers or `correct_index`."""
+    match = await get_match(pool, match_id, user_id)
+
+    answer_rows = await pool.fetch(
+        "select user_id, question_id, is_correct from match_answers where match_id = $1",
+        match_id,
+    )
+
+    answered_question_ids = [r["question_id"] for r in answer_rows if r["user_id"] == user_id]
+
+    participants = [p for p in (match.player_a, match.player_b) if p is not None]
+    progress = [
+        PlayerProgress(
+            user_id=pid,
+            answered=sum(1 for r in answer_rows if r["user_id"] == pid),
+            correct=sum(1 for r in answer_rows if r["user_id"] == pid and r["is_correct"]),
+            total=len(match.questions),
+        )
+        for pid in participants
+    ]
+
+    return MatchState(
+        match=match,
+        answered_question_ids=answered_question_ids,
+        progress=progress,
+    )
 
 
 async def list_matches(

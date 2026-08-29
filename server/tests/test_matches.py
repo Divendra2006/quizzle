@@ -8,45 +8,10 @@ if no reachable database is configured.
 
 import uuid
 
-import asyncpg
 import pytest
 
-from app.config import get_settings
 from app.quiz import service
 from app.quiz.models import CreateMatchRequest
-
-
-async def _db_available() -> bool:
-    try:
-        conn = await asyncpg.connect(get_settings().database_url, timeout=2)
-    except Exception:
-        return False
-    await conn.close()
-    return True
-
-
-@pytest.fixture
-async def pool():
-    if not await _db_available():
-        pytest.skip("no reachable DATABASE_URL configured for integration tests")
-
-    pool = await asyncpg.create_pool(get_settings().database_url, min_size=1, max_size=2)
-    yield pool
-    await pool.close()
-
-
-@pytest.fixture
-async def two_users(pool: asyncpg.Pool):
-    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
-    for uid in ids:
-        await pool.execute(
-            "insert into profiles (id, username, rating, matches_played) values ($1, $2, 1200, 0)",
-            uid,
-            f"user_{uid[:8]}",
-        )
-    yield ids
-    await pool.execute("delete from matches where player_a = any($1) or player_b = any($1)", ids)
-    await pool.execute("delete from profiles where id = any($1)", ids)
 
 
 async def test_full_match_flow_updates_ratings_oppositely(pool, two_users):

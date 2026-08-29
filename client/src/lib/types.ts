@@ -35,6 +35,7 @@ export interface MatchSummary {
 export interface AnswerResult {
   question_id: string;
   is_correct: boolean;
+  match_complete: boolean;
 }
 
 export interface CompleteMatchResult {
@@ -44,4 +45,26 @@ export interface CompleteMatchResult {
   rating_a_after: number;
   rating_b_before: number | null;
   rating_b_after: number | null;
+}
+
+export interface PlayerProgress {
+  user_id: string;
+  answered: number;
+  correct: number;
+  total: number;
+}
+
+/** Full recovery payload sent as the ack to `subscribe`, and re-derivable at
+ * any point by resubscribing — this is what a reconnecting client uses to
+ * resume on the right question. */
+export interface MatchState {
+  match: Match;
+  answered_question_ids: string[];
+  progress: PlayerProgress[];
+}
+
+export interface SocketAck<T> {
+  ok: boolean;
+  data?: T;
+  error?: { status: number; detail: string };
 }

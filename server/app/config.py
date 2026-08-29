@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     database_url: str
     valkey_url: str = "redis://localhost:6379/0"
 
+    # Shared by FastAPI's CORSMiddleware and the Socket.IO server's cors_allowed_origins
+    # (the latter bypasses CORSMiddleware entirely, so both need this list).
+    client_origin: str = "http://localhost:5173"
+
 
 @lru_cache
 def get_settings() -> Settings:

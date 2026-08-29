@@ -28,14 +28,11 @@ export function NewMatch() {
     }
   }
 
-  async function joinMatch() {
-    setError(null);
-    try {
-      const match = await api.post<Match>(`/api/matches/${joinId}/join`);
-      navigate(`/match/${match.id}`);
-    } catch (err) {
-      setError((err as Error).message);
-    }
+  function joinMatch() {
+    // No REST call here — opening the match page connects a socket and emits
+    // `subscribe`, which claims the player_b slot and starts the match. See
+    // MatchPage / app/realtime/handlers.py::subscribe.
+    navigate(`/match/${joinId.trim()}`);
   }
 
   return (
